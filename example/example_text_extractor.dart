@@ -1,7 +1,6 @@
 import 'package:doc_text_extractor/doc_text_extractor.dart';
 
 void main() async {
- 
   try {
     // Example: Extract text from a public Google Docs URL
     final googleDocsResult = await TextExtractor.extractText(

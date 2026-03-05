@@ -56,9 +56,9 @@ class TextExtractor {
       'docx' => (filename: filename, text: await _extractDocxText(bytes)),
       'pdf' => (filename: filename, text: await _extractPdfText(bytes)),
       'md' => (
-        filename: filename,
-        text: _extractMarkdownText(utf8.decode(bytes)),
-      ),
+          filename: filename,
+          text: _extractMarkdownText(utf8.decode(bytes)),
+        ),
       _ => throw Exception('Unsupported document type: $contentType'),
     };
   }
@@ -81,9 +81,9 @@ class TextExtractor {
       'docx' => (filename: filename, text: await _extractDocxText(bytes)),
       'pdf' => (filename: filename, text: await _extractPdfText(bytes)),
       'md' => (
-        filename: filename,
-        text: _extractMarkdownText(await file.readAsString()),
-      ),
+          filename: filename,
+          text: _extractMarkdownText(await file.readAsString()),
+        ),
       _ => throw Exception('Unsupported local file type: $extension'),
     };
   }
@@ -188,13 +188,12 @@ class TextExtractor {
       }
 
       final document = xml.XmlDocument.parse(utf8.decode(file.content));
-      final paragraphs =
-          document
-              .findAllElements('w:p')
-              .map(
-                (p) => p.findAllElements('w:t').map((t) => t.innerText).join(),
-              )
-              .toList();
+      final paragraphs = document
+          .findAllElements('w:p')
+          .map(
+            (p) => p.findAllElements('w:t').map((t) => t.innerText).join(),
+          )
+          .toList();
 
       return paragraphs.join('\n').trim();
     } catch (e) {
@@ -253,10 +252,8 @@ class TextExtractor {
   String _extractMarkdownText(String markdownContent) {
     final document = Document();
     final lines = markdownContent.split('\n');
-    final plainText = document
-        .parseLines(lines)
-        .map((node) => node.textContent)
-        .join('\n');
+    final plainText =
+        document.parseLines(lines).map((node) => node.textContent).join('\n');
     return plainText.trim();
   }
 }
