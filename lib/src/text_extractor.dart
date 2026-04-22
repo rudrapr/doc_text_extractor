@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:typed_data';
 import 'package:http/http.dart' as http;
 import 'package:syncfusion_flutter_pdf/pdf.dart';
@@ -139,79 +140,91 @@ class TextExtractor {
   }
 
   /// Extracts text from a .doc file using a basic ASCII parser.
-  Future<String> _extractDocText(Uint8List bytes) async {
-    try {
-      final buffer = StringBuffer();
-      bool inTextSegment = false;
-      var textLength = 0;
+  // Runs off the UI isolate — the byte-scan loop is CPU-bound and will
+  // otherwise stall Flutter's microtask queue on large files (ANR risk).
+  Future<String> _extractDocText(Uint8List bytes) {
+    return Isolate.run(() {
+      try {
+        final buffer = StringBuffer();
+        bool inTextSegment = false;
+        var textLength = 0;
 
-      for (var i = 0; i < bytes.length && textLength < 100000; i++) {
-        final byte = bytes[i];
-        if (byte >= 32 && byte <= 126) {
-          buffer.writeCharCode(byte);
-          inTextSegment = true;
-          textLength++;
-        } else if (byte == 10 || byte == 13) {
-          if (inTextSegment) {
-            buffer.write('\n');
+        for (var i = 0; i < bytes.length && textLength < 100000; i++) {
+          final byte = bytes[i];
+          if (byte >= 32 && byte <= 126) {
+            buffer.writeCharCode(byte);
+            inTextSegment = true;
             textLength++;
+          } else if (byte == 10 || byte == 13) {
+            if (inTextSegment) {
+              buffer.write('\n');
+              textLength++;
+            }
+          } else if (inTextSegment && buffer.isNotEmpty) {
+            inTextSegment = false;
           }
-        } else if (inTextSegment && buffer.isNotEmpty) {
-          inTextSegment = false;
         }
-      }
 
-      if (buffer.isNotEmpty) {
-        buffer.write('\n');
-      }
+        if (buffer.isNotEmpty) {
+          buffer.write('\n');
+        }
 
-      final text =
-          buffer.toString().replaceAll(RegExp(r'\n\s*\n+'), '\n').trim();
-      if (text.isEmpty) {
-        throw Exception('No readable text found in .doc file');
+        final text =
+            buffer.toString().replaceAll(RegExp(r'\n\s*\n+'), '\n').trim();
+        if (text.isEmpty) {
+          throw Exception('No readable text found in .doc file');
+        }
+        return text;
+      } catch (e) {
+        throw Exception(
+          'Failed to extract .doc text: File may be corrupted or unsupported. Try converting to .docx or PDF.',
+        );
       }
-      return text;
-    } catch (e) {
-      throw Exception(
-        'Failed to extract .doc text: File may be corrupted or unsupported. Try converting to .docx or PDF.',
-      );
-    }
+    });
   }
 
   /// Extracts text from a .docx file by parsing word/document.xml.
-  Future<String> _extractDocxText(Uint8List bytes) async {
-    try {
-      final archive = ZipDecoder().decodeBytes(bytes);
-      final file = archive.findFile('word/document.xml');
-      if (file == null) {
-        throw Exception('Invalid .docx structure: document.xml not found');
+  // ZIP inflate + XML parse are synchronous and can block the UI isolate.
+  Future<String> _extractDocxText(Uint8List bytes) {
+    return Isolate.run(() {
+      try {
+        final archive = ZipDecoder().decodeBytes(bytes);
+        final file = archive.findFile('word/document.xml');
+        if (file == null) {
+          throw Exception('Invalid .docx structure: document.xml not found');
+        }
+
+        final document = xml.XmlDocument.parse(utf8.decode(file.content));
+        final paragraphs = document
+            .findAllElements('w:p')
+            .map(
+              (p) => p.findAllElements('w:t').map((t) => t.innerText).join(),
+            )
+            .toList();
+
+        return paragraphs.join('\n').trim();
+      } catch (e) {
+        throw Exception('Failed to extract .docx text: $e');
       }
-
-      final document = xml.XmlDocument.parse(utf8.decode(file.content));
-      final paragraphs = document
-          .findAllElements('w:p')
-          .map(
-            (p) => p.findAllElements('w:t').map((t) => t.innerText).join(),
-          )
-          .toList();
-
-      return paragraphs.join('\n').trim();
-    } catch (e) {
-      throw Exception('Failed to extract .docx text: $e');
-    }
+    });
   }
 
   /// Extracts text from a PDF file using Syncfusion.
-  Future<String> _extractPdfText(Uint8List bytes) async {
-    try {
-      final document = PdfDocument(inputBytes: bytes);
-      final extractor = PdfTextExtractor(document);
-      final text = extractor.extractText();
-      document.dispose();
-      return text.trim();
-    } catch (e) {
-      throw Exception('Failed to extract PDF text: $e');
-    }
+  // Syncfusion's extractText is synchronous and triggers an expensive Bidi
+  // pass on RTL content — must run off the UI isolate to avoid ANRs.
+  Future<String> _extractPdfText(Uint8List bytes) {
+    return Isolate.run(() {
+      try {
+        final document = PdfDocument(inputBytes: bytes);
+        try {
+          return PdfTextExtractor(document).extractText().trim();
+        } finally {
+          document.dispose();
+        }
+      } catch (e) {
+        throw Exception('Failed to extract PDF text: $e');
+      }
+    });
   }
 
   /// Extracts text from a Google Docs URL by downloading its PDF export.
